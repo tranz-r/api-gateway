@@ -24,10 +24,15 @@ jobs:
             allow-initial-development-versions: true
 
       - name: Output the new version
-        run: echo "New version is ${{ steps.semantic-release.outputs.version }}"
-        
+        run: |
+          VERSION="${{ steps.semantic-release.outputs.version }}"
+          echo "New version is ${VERSION:-"(none — no releasable commits since last tag)"}"
+          if [ -z "$VERSION" ]; then
+            echo "::notice::Semantic-release reported no change (need conventional commits like feat:/fix:). Skipping GHCR push."
+          fi
 
   docker:
+    if: needs.release.outputs.next_version != ''
     runs-on: ubuntu-latest
     needs: release
     permissions:
