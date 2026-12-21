@@ -8,12 +8,13 @@ Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Override("Microsoft.AspNetCore.Routing.EndpointMiddleware", Serilog.Events.LogEventLevel.Warning)
     .MinimumLevel.Override("Yarp", Serilog.Events.LogEventLevel.Warning)
     .WriteTo.Console()
-    .CreateLogger();
+    .CreateBootstrapLogger();
 
 try
 {
     var builder = WebApplication.CreateBuilder(args);
-    builder.Host.UseSerilog();
+    builder.Host.UseSerilog((context, _, loggerConfig) =>
+        loggerConfig.ConfigureGatewaySerilog(context.Configuration));
 
     builder.Services.RegisterAuthorizationHandlers();
     builder.Services.AddHealthChecks();
@@ -53,7 +54,7 @@ try
 
     app.Run();
 }
-catch (Exception)
+finally
 {
     Log.CloseAndFlush();
 }

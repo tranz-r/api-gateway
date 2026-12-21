@@ -9,11 +9,51 @@ using OpenTelemetry.Context.Propagation;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+using Serilog;
+using Serilog.Enrichers.Span;
+using Serilog.Events;
+using Serilog.Sinks.OpenTelemetry;
 
 namespace APIGateway.Proxy.Configuration;
 
 internal static class ApiGatewayConfiguration
 {
+    internal const string ServiceName = "tranzr-api-gateway";
+
+    internal static LoggerConfiguration ConfigureGatewaySerilog(
+        this LoggerConfiguration loggerConfiguration,
+        IConfiguration configuration)
+    {
+        loggerConfiguration
+            .Enrich.FromLogContext()
+            .Enrich.WithSpan()
+            .MinimumLevel.Override("Microsoft.AspNetCore.Hosting.Diagnostics", LogEventLevel.Warning)
+            .MinimumLevel.Override("Microsoft.AspNetCore.Routing.EndpointMiddleware", LogEventLevel.Warning)
+            .MinimumLevel.Override("Yarp", LogEventLevel.Warning)
+            .WriteTo.Console();
+
+        if (IsOtlpExportEnabled(configuration))
+        {
+            var endpoint = ResolveOtlpEndpoint(configuration)!;
+            var protocol = ResolveOtlpProtocol(configuration);
+            var resourceAttributes = ParseResourceAttributes(configuration, ServiceName);
+
+            loggerConfiguration.WriteTo.OpenTelemetry(options =>
+            {
+                options.Endpoint = endpoint;
+                options.Protocol = protocol;
+                options.ResourceAttributes = resourceAttributes;
+                options.IncludedData =
+                    IncludedData.TraceIdField
+                    | IncludedData.SpanIdField
+                    | IncludedData.MessageTemplateTextAttribute
+                    | IncludedData.SpecRequiredResourceAttributes;
+            });
+        }
+
+        return loggerConfiguration;
+    }
+
     internal static void RegisterAuthorizationPolicies(this IServiceCollection services)
     {
         services.AddAuthorizationBuilder()
@@ -30,8 +70,6 @@ internal static class ApiGatewayConfiguration
 
     internal static void RegisterOpenTelemetry(this IServiceCollection _, WebApplicationBuilder builder)
     {
-        const string serviceName = "tranzr-api-gateway";
-
         Sdk.SetDefaultTextMapPropagator(new CompositeTextMapPropagator(
         [
             new TraceContextPropagator(),
@@ -40,7 +78,7 @@ internal static class ApiGatewayConfiguration
 
         var openTelemetry = builder.Services.AddOpenTelemetry();
         openTelemetry.ConfigureResource(resource =>
-            resource.AddService(serviceName));
+            resource.AddService(ServiceName));
 
         openTelemetry.WithTracing(tracing =>
             tracing
@@ -120,17 +158,68 @@ internal static class ApiGatewayConfiguration
         !context.Request.Path.StartsWithSegments("/healthz")
         && !context.Request.Path.StartsWithSegments("/ready");
 
-    private static bool IsOtlpExportEnabled(IConfiguration configuration)
+    internal static bool IsOtlpExportEnabled(IConfiguration configuration)
     {
-        if (string.Equals(
-                configuration["OTEL_SDK_DISABLED"],
-                "true",
-                StringComparison.OrdinalIgnoreCase))
+        var sdkDisabled = configuration["OTEL_SDK_DISABLED"]
+            ?? Environment.GetEnvironmentVariable("OTEL_SDK_DISABLED");
+        if (string.Equals(sdkDisabled, "true", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        return !string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"])
-               || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT"));
+        return !string.IsNullOrWhiteSpace(ResolveOtlpEndpoint(configuration));
+    }
+
+    internal static string? ResolveOtlpEndpoint(IConfiguration configuration)
+    {
+        var endpoint = configuration["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]
+            ?? Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+            ?? configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]
+            ?? Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
+
+        return string.IsNullOrWhiteSpace(endpoint) ? null : endpoint.Trim();
+    }
+
+    internal static OtlpProtocol ResolveOtlpProtocol(IConfiguration configuration)
+    {
+        var protocol = configuration["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"]
+            ?? Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
+            ?? configuration["OTEL_EXPORTER_OTLP_PROTOCOL"]
+            ?? Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL");
+
+        return string.Equals(protocol?.Trim(), "http/protobuf", StringComparison.OrdinalIgnoreCase)
+            ? OtlpProtocol.HttpProtobuf
+            : OtlpProtocol.Grpc;
+    }
+
+    internal static Dictionary<string, object> ParseResourceAttributes(
+        IConfiguration configuration,
+        string serviceName)
+    {
+        var attributes = new Dictionary<string, object>(StringComparer.Ordinal);
+        var raw = configuration["OTEL_RESOURCE_ATTRIBUTES"]
+            ?? Environment.GetEnvironmentVariable("OTEL_RESOURCE_ATTRIBUTES");
+
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            foreach (var pair in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var separatorIndex = pair.IndexOf('=');
+                if (separatorIndex <= 0 || separatorIndex == pair.Length - 1)
+                {
+                    continue;
+                }
+
+                var key = pair[..separatorIndex].Trim();
+                var value = Uri.UnescapeDataString(pair[(separatorIndex + 1)..].Trim());
+                if (key.Length > 0 && value.Length > 0)
+                {
+                    attributes[key] = value;
+                }
+            }
+        }
+
+        attributes["service.name"] = serviceName;
+        return attributes;
     }
 }

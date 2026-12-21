@@ -22,6 +22,8 @@
       <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
       <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
       <PackageReference Include="Serilog.AspNetCore" />
+      <PackageReference Include="Serilog.Enrichers.Span" />
+      <PackageReference Include="Serilog.Sinks.OpenTelemetry" />
       <PackageReference Include="Supabase" />
       <PackageReference Include="Yarp.ReverseProxy" />
     </ItemGroup>
